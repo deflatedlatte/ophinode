@@ -2,39 +2,38 @@ import os
 
 _cpu_count = os.cpu_count()
 
-SITE_CONFIG_KEYS = {
-    "export_root_path",
-    "default_layout",
+# These three groups are the single source of truth for the config keys
+# of each class that has a config (Site, RootBuildContext, PageGroup and
+# BuildContext): each class composes its keys from the groups that apply
+# to it, instead of listing them all itself. The default value of every
+# key is the method of DefaultConfig with the same name.
+
+# Keys that decide how the whole site build is orchestrated (its strategy,
+# its workers, and how page build results are merged and written). Only
+# Site and RootBuildContext have them.
+ORCHESTRATION_CONFIG_KEYS = {
     "build_strategy",
     "enable_parallel_build",
     "parallel_build_workers",
     "parallel_build_backend",
     "parallel_build_chunksize",
-    "preserve_site_definition_across_builds",
-    "page_default_file_name",
-    "auto_write_exported_page_build_files",
     "auto_write_exported_site_build_files",
-    "return_site_data_after_page_build",
-    "return_page_data_after_page_build",
-    "return_page_group_data_after_page_build",
-    "return_misc_data_after_page_build",
-    "return_built_pages_after_page_build",
-    "return_expanded_pages_after_page_build",
-    "return_rendered_pages_after_page_build",
-    "return_exported_files_after_page_build",
     "gather_and_merge_page_build_results",
-    "html_default_escape_ampersands",
-    "html_default_escape_tag_delimiters",
-    "disable_auto_newline_when_rendering",
-    "disable_auto_indent_when_rendering",
-    "default_auto_indent_string",
-    "append_newline_to_render_result",
 }
 
-PAGE_GROUP_CONFIG_KEYS = {
+# Whether a Site or a PageGroup copies its definition for a build. It is
+# read where that copy is made (Site.create_root_build_context() and
+# PageGroup.create_build_context()), so build contexts do not have it.
+PRESERVE_CONFIG_KEYS = {
+    "preserve_site_definition_across_builds",
+}
+
+# Keys that control how pages are built, rendered and exported. Every
+# class has them: a build passes them from the Site down to each
+# BuildContext, where the values set on its PageGroup come first.
+PAGE_BUILD_CONFIG_KEYS = {
     "export_root_path",
     "default_layout",
-    "preserve_site_definition_across_builds",
     "page_default_file_name",
     "auto_write_exported_page_build_files",
     "return_site_data_after_page_build",
@@ -53,15 +52,14 @@ PAGE_GROUP_CONFIG_KEYS = {
     "append_newline_to_render_result",
 }
 
-# keys that only apply when a Site or a PageGroup copies its definition
-# for a build, so build contexts do not have them
-_SITE_DEFINITION_ONLY_KEYS = {
-    "preserve_site_definition_across_builds",
-}
-
-ROOT_BUILD_CONTEXT_CONFIG_KEYS = SITE_CONFIG_KEYS - _SITE_DEFINITION_ONLY_KEYS
-
-BUILD_CONTEXT_CONFIG_KEYS = PAGE_GROUP_CONFIG_KEYS - _SITE_DEFINITION_ONLY_KEYS
+SITE_CONFIG_KEYS = (
+    ORCHESTRATION_CONFIG_KEYS | PRESERVE_CONFIG_KEYS | PAGE_BUILD_CONFIG_KEYS
+)
+ROOT_BUILD_CONTEXT_CONFIG_KEYS = (
+    ORCHESTRATION_CONFIG_KEYS | PAGE_BUILD_CONFIG_KEYS
+)
+PAGE_GROUP_CONFIG_KEYS = PRESERVE_CONFIG_KEYS | PAGE_BUILD_CONFIG_KEYS
+BUILD_CONTEXT_CONFIG_KEYS = set(PAGE_BUILD_CONFIG_KEYS)
 
 class DefaultConfig:
     @staticmethod
