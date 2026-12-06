@@ -14,7 +14,7 @@ import pathlib
 import collections
 import contextlib
 import traceback
-from typing import Any, Union, cast
+from typing import Any, Generic, Union, cast
 
 from .page import Page
 from .page_definition import PageDefinition
@@ -180,6 +180,21 @@ def normalize_export_path(export_path: str) -> str:
         )
     return "/" + posixpath.normpath("/" + export_path).lstrip("/")
 
+def _constructor_signature(cls) -> inspect.Signature:
+    """Return the signature of calling cls.
+
+    Before Python 3.9, typing.Generic has a __new__(cls, *args, **kwds)
+    of its own, which inspect.signature() reports for every class that
+    derives from a generic class (such as Layout), instead of the
+    signature of its __init__. So the signature of __init__ is used for
+    those, without its first parameter (self).
+    """
+    if sys.version_info < (3, 9) and cls.__new__ is Generic.__new__:
+        signature = inspect.signature(cls.__init__)
+        parameters = list(signature.parameters.values())[1:]
+        return signature.replace(parameters=parameters)
+    return inspect.signature(cls)
+
 def _is_layout_factory_class(cls) -> bool:
     """Whether a Layout class is a factory to call with the context.
 
@@ -189,7 +204,7 @@ def _is_layout_factory_class(cls) -> bool:
     context would silently pass the context as its first argument.
     """
     try:
-        signature = inspect.signature(cls)
+        signature = _constructor_signature(cls)
     except ValueError:
         # no signature available (e.g. some built-in types)
         return True
