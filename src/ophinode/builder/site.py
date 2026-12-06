@@ -2,71 +2,108 @@ import sys
 import copy
 from typing import Any, Union
 if sys.version_info.major == 3 and sys.version_info.minor < 9:
-    from typing import Iterable, Tuple, Callable, Mapping, Sequence
+    from typing import Iterable, Callable, Mapping, Sequence
 else:
     from collections.abc import Iterable, Callable, Mapping, Sequence
-    Tuple = tuple
 
 from .page import Page
-from .layout import Layout
-from ophinode.nodes.html.core import HTML5Doctype
-from ophinode.nodes.html.elements.fullname import (
-    HtmlElement,
-    HeadElement,
-    BodyElement,
-)
 from .page_group import PageGroup
 from .page_definition import PageDefinition
-from .config import (
-    ORCHESTRATION_CONFIG_DEFAULT_VALUES,
-    PRESERVE_CONFIG_DEFAULT_VALUES,
-    PAGE_BUILD_CONFIG_DEFAULT_VALUES,
-)
-from .build_contexts import (
+from .build_context import PAGE_BUILD_PROCESSOR_STAGES
+from .root_build_context import (
     RootBuildContext,
-    BuildContext,
-    BuildPhase,
+    SITE_BUILD_PROCESSOR_STAGES,
+)
+from .config import (
+    SITE_CONFIG_KEYS,
     ROOT_BUILD_CONTEXT_CONFIG_KEYS,
+    DefaultConfig,
 )
 
-SITE_CONFIG_DEFAULT_VALUES = {
-    **ORCHESTRATION_CONFIG_DEFAULT_VALUES,
-    **PRESERVE_CONFIG_DEFAULT_VALUES,
-    **PAGE_BUILD_CONFIG_DEFAULT_VALUES,
-}
-SITE_CONFIG_KEYS = set(SITE_CONFIG_DEFAULT_VALUES)
+# A processor gets the BuildContext of its page group in page build
+# stages (e.g. "pre_build_pages"), and the RootBuildContext in site build
+# stages (e.g. "post_prepare_site_build"). This type does not tie the
+# context to the stage, so the context is Any here.
+Processor = Callable[[Any], None]
+
+# processors as given to Site() and the render functions: (stage,
+# processor), (stage, processor, page group) or a mapping with the keys
+# "stage", "processor" and optionally "page_group"; and pages as given to
+# Site(): (path, page), (path, page, page group), (path, page, page group,
+# dependency group) or a mapping with the keys "path", "page" and
+# optionally "page_group" and "dependency_group".
+#
+# tuple cannot be subscripted before Python 3.9, so typing.Tuple is used
+# there, like the typing imports above; it is deprecated since 3.9, where
+# tuple is used instead. This check is written with a tuple, unlike the
+# one above, because type checkers only understand this form, so they see
+# the branch for the Python version they check for.
+if sys.version_info < (3, 9):
+    from typing import Tuple
+
+    ProcessorSpecs = Union[
+        Iterable[
+            Union[
+                Mapping,
+                Tuple[str, Processor],
+                Tuple[str, Processor, Union[str, None]],
+            ]
+        ],
+        None
+    ]
+    PageSpecs = Union[
+        Iterable[
+            Union[
+                Mapping,
+                Tuple[str, Page],
+                Tuple[str, Page, Union[str, None]],
+                Tuple[str, Page, Union[str, None], Union[str, None]],
+            ]
+        ],
+        None
+    ]
+else:
+    ProcessorSpecs = Union[
+        Iterable[
+            Union[
+                Mapping,
+                tuple[str, Processor],
+                tuple[str, Processor, Union[str, None]],
+            ]
+        ],
+        None
+    ]
+    PageSpecs = Union[
+        Iterable[
+            Union[
+                Mapping,
+                tuple[str, Page],
+                tuple[str, Page, Union[str, None]],
+                tuple[str, Page, Union[str, None], Union[str, None]],
+            ]
+        ],
+        None
+    ]
 
 class Site:
     def __init__(
         self,
         config: Union[Mapping, None] = None,
-        pages: Union[
-            Iterable[Mapping],
-            Iterable[Tuple[str, Page]],
-            Iterable[Tuple[str, Page, str]],
-            Iterable[Tuple[str, Page, str, str]],
-            None
-        ] = None,
-        processors: Union[
-            Iterable[Tuple[str, Callable[[BuildContext], None]]],
-            Iterable[
-                Tuple[str, Callable[[BuildContext], None], Union[str, None]]
-            ],
-            None
-        ] = None,
+        pages: PageSpecs = None,
+        processors: ProcessorSpecs = None,
         site_data: Union[Mapping[str, Any], None] = None,
         page_data: Union[Mapping[str, Mapping[str, Any]], None] = None,
         page_group_data: Union[Mapping[str, Mapping[str, Any]], None] = None,
-        misc_data: Union[Mapping[str, Mapping[str, Any]], None] = None,
+        misc_data: Union[Mapping[str, Any], None] = None,
     ):
-        self._config = {}
+        self._config: dict = {}
         if config is not None:
             self.update_config(config)
 
-        self._pages_dict = {}
-        self._pages = []
-        self._page_groups = {}
-        self._page_data = {}
+        self._pages_dict: dict = {}
+        self._pages: list = []
+        self._page_groups: dict = {}
+        self._page_data: dict = {}
         if pages is not None:
             if not isinstance(pages, Iterable):
                 raise TypeError("pages must be an iterable")
@@ -120,10 +157,11 @@ class Site:
                     )
                 self.add_page(path, page, page_group, dependency_group)
 
-        self._preprocessors_before_site_build_preparation_stage = []
-        self._postprocessors_after_site_build_preparation_stage = []
-        self._preprocessors_before_site_build_finalization_stage = []
-        self._postprocessors_after_site_build_finalization_stage = []
+        # stage -> [processor, ...], for site build stages only; page
+        # build processors are kept by page groups
+        self._processors: dict = {
+            stage: [] for stage in SITE_BUILD_PROCESSOR_STAGES
+        }
         if processors is not None:
             if not isinstance(processors, Iterable):
                 raise TypeError("processors must be an iterable")
@@ -161,7 +199,7 @@ class Site:
                     else:
                         raise ValueError(
                             "processor specification contains wrong number of"
-                            " arguments (expected 2~4, but {} given)".format(
+                            " arguments (expected 2~3, but {} given)".format(
                                 len(processor_spec)
                             )
                         )
@@ -213,7 +251,7 @@ class Site:
             raise ValueError("unknown config key: {}".format(key))
         if key in self._config:
             return self._config[key]
-        return SITE_CONFIG_DEFAULT_VALUES[key]
+        return getattr(DefaultConfig, key)()
 
     def set_config_value(self, key: str, value: Any):
         if not isinstance(key, str):
@@ -271,8 +309,21 @@ class Site:
 
         if page_group is None:
             page_group = "default"
+        if not isinstance(page_group, str):
+            raise TypeError(
+                "page_group must be a str or None, not {}".format(
+                    page_group.__class__.__name__
+                )
+            )
+
         if dependency_group is None:
             dependency_group = path
+        if not isinstance(dependency_group, str):
+            raise TypeError(
+                "dependency_group must be a str or None, not {}".format(
+                    dependency_group.__class__.__name__
+                )
+            )
 
         if page_group not in self._page_groups:
             self._page_groups[page_group] = PageGroup(page_group)
@@ -289,13 +340,25 @@ class Site:
 
         return page_definition
 
-    def get_page(self, path: str):
+    def get_page_definition(self, path: str) -> PageDefinition:
+        """Return the PageDefinition of the page at path."""
         if not isinstance(path, str):
             raise TypeError("path to a page must be a str")
+        if path not in self._pages_dict:
+            raise KeyError("no page at '{}'".format(path))
         return self._pages_dict[path]
 
-    def get_pages(self):
+    def get_page(self, path: str) -> Page:
+        """Return the Page at path."""
+        return self.get_page_definition(path).page
+
+    def get_page_definitions(self) -> list:
+        """Return PageDefinitions of all pages, in the order they were added."""
         return self._pages.copy()
+
+    def get_pages(self) -> list:
+        """Return all Pages, in the order they were added."""
+        return [x.page for x in self._pages]
 
     def get_page_paths(self):
         return [x.path for x in self._pages]
@@ -305,10 +368,38 @@ class Site:
             raise TypeError("path to a page must be a str")
         return path in self._pages_dict
 
+    def add_dependency(
+        self,
+        source: str,
+        target: str,
+        page_group: Union[str, None] = None,
+        stage: Union[str, None] = None,
+    ):
+        """Make dependency group source depend on dependency group target.
+
+        Pages of target are processed before pages of source in each
+        affected page build stage, so pages of source can use results of
+        pages of target in the same stage (e.g. built pages or page
+        data). A page's dependency group is its path unless another one
+        is given to add_page().
+
+        Dependency groups are scoped to a page group (page_group, or
+        "default" if None), because page groups may be built in
+        different processes. If stage is None, the dependency applies
+        to every page build stage that processes pages one by one.
+        """
+        if page_group is None:
+            page_group = "default"
+        if not isinstance(page_group, str):
+            raise TypeError("page_group must be a str or None")
+        if page_group not in self._page_groups:
+            self._page_groups[page_group] = PageGroup(page_group)
+        self._page_groups[page_group].add_dependency(source, target, stage)
+
     def add_processor(
         self,
         stage: str,
-        processor: Callable[["BuildContext"], None],
+        processor: Processor,
         page_group: Union[str, None] = None,
     ):
         if not isinstance(stage, str):
@@ -318,43 +409,14 @@ class Site:
         if page_group is not None and not isinstance(page_group, str):
             raise ValueError("page_group must be a str or None")
 
-        if stage in (
-            "pre_prepare_site_build",
-            "post_prepare_site_build",
-            "pre_finalize_site_build",
-            "post_finalize_site_build",
-        ):
+        if stage in SITE_BUILD_PROCESSOR_STAGES:
             if page_group is not None:
                 raise ValueError(
                     "preprocessors and postprocessors for site build can "
                     "only have 'page_group' set to None"
                 )
-            if stage == "pre_prepare_site_build":
-                self._preprocessors_before_site_build_preparation_stage.append(processor)
-            elif stage == "post_prepare_site_build":
-                self._postprocessors_after_site_build_preparation_stage.append(processor)
-            elif stage == "pre_finalize_site_build":
-                self._preprocessors_before_site_build_finalization_stage.append(processor)
-            elif stage == "post_finalize_site_build":
-                self._postprocessors_after_site_build_finalization_stage.append(processor)
-            else:
-                raise ValueError("invalid processor stage: '{}'".format(stage))
-        elif stage in (
-            "pre_prepare_page_build",
-            "post_prepare_page_build",
-            "pre_build_pages",
-            "post_build_pages",
-            "pre_prepare_page_expansion",
-            "post_prepare_page_expansion",
-            "pre_expand_pages",
-            "post_expand_pages",
-            "pre_render_pages",
-            "post_render_pages",
-            "pre_export_pages",
-            "post_export_pages",
-            "pre_finalize_page_build",
-            "post_finalize_page_build",
-        ):
+            self._processors[stage].append(processor)
+        elif stage in PAGE_BUILD_PROCESSOR_STAGES:
             if page_group is None:
                 page_group = "default"
             if page_group not in self._page_groups:
@@ -398,36 +460,17 @@ class Site:
         if self.get_config_value("preserve_site_definition_across_builds"):
             build_config_to_pass = copy.deepcopy(build_config)
             page_groups = copy.deepcopy(self._page_groups)
-            pre_preparation = copy.deepcopy(
-                self._preprocessors_before_site_build_preparation_stage
-            )
-            post_preparation = copy.deepcopy(
-                self._postprocessors_after_site_build_preparation_stage
-            )
-            pre_finalization = copy.deepcopy(
-                self._preprocessors_before_site_build_finalization_stage
-            )
-            post_finalization = copy.deepcopy(
-                self._postprocessors_after_site_build_finalization_stage
-            )
+            processors = copy.deepcopy(self._processors)
             site_data = copy.deepcopy(self._site_data)
             page_data = copy.deepcopy(self._page_data)
             misc_data = copy.deepcopy(self._misc_data)
         else:
             build_config_to_pass = build_config
             page_groups = self._page_groups.copy()
-            pre_preparation = (
-                self._preprocessors_before_site_build_preparation_stage
-            ).copy()
-            post_preparation = (
-                self._postprocessors_after_site_build_preparation_stage
-            ).copy()
-            pre_finalization = (
-                self._preprocessors_before_site_build_finalization_stage
-            ).copy()
-            post_finalization = (
-                self._postprocessors_after_site_build_finalization_stage
-            ).copy()
+            processors = {
+                stage: list(stage_processors)
+                for stage, stage_processors in self._processors.items()
+            }
             site_data = self._site_data.copy()
             page_data = self._page_data.copy()
             misc_data = self._misc_data.copy()
@@ -435,118 +478,13 @@ class Site:
         return RootBuildContext(
             page_groups,
             build_config_to_pass,
-            {
-                "pre_prepare_site_build": pre_preparation,
-                "post_prepare_site_build": post_preparation,
-                "pre_finalize_site_build": pre_finalization,
-                "post_finalize_site_build": post_finalization,
-            },
+            processors,
             site_data,
             page_data,
             misc_data,
         )
 
-    def build_site(self):
+    def build_site(self) -> RootBuildContext:
         context = self.create_root_build_context()
         return context.build_site()
 
-def render_page(
-    page: Page,
-    default_layout: Union[Layout, None] = None,
-    processors: Union[
-        Iterable[Tuple[str, Callable[[BuildContext], None]]],
-        Iterable[
-            Tuple[str, Callable[[BuildContext], None], Union[str, None]]
-        ],
-        None
-    ] = None,
-    escape_ampersands: bool = False,
-    escape_tag_delimiters: bool = True,
-    auto_newline: bool = True,
-    auto_indent: bool = True,
-    auto_indent_string: str = "  ",
-):
-    config = {
-        "export_root_path": "/",
-        "build_strategy": "sync",
-        "auto_write_exported_page_build_files": False,
-        "auto_write_exported_site_build_files": False,
-        "return_rendered_pages_after_page_build": True,
-        "html_default_escape_ampersands": escape_ampersands,
-        "html_default_escape_tag_delimiters": escape_tag_delimiters,
-        "disable_auto_newline_when_rendering": not auto_newline,
-        "disable_auto_indent_when_rendering": not auto_indent,
-        "auto_indent_string_for_top_level": auto_indent_string,
-    }
-    if default_layout is not None:
-        config["default_layout"] = default_layout
-    site = Site(config, [("/", page)], processors)
-    context = site.build_site()
-    result = context.get_page_build_result("default")
-    return result["rendered_pages"]["/"]
-
-def render_nodes(
-    *nodes,
-    processors: Union[
-        Iterable[Tuple[str, Callable[[BuildContext], None]]],
-        Iterable[
-            Tuple[str, Callable[[BuildContext], None], Union[str, None]]
-        ],
-        None
-    ] = None,
-    escape_ampersands: bool = False,
-    escape_tag_delimiters: bool = True,
-    auto_newline: bool = True,
-    auto_indent: bool = True,
-    auto_indent_string: str = "  ",
-):
-    config = {
-        "export_root_path": "/",
-        "build_strategy": "sync",
-        "auto_write_exported_page_build_files": False,
-        "auto_write_exported_site_build_files": False,
-        "return_rendered_pages_after_page_build": True,
-        "html_default_escape_ampersands": escape_ampersands,
-        "html_default_escape_tag_delimiters": escape_tag_delimiters,
-        "disable_auto_newline_when_rendering": not auto_newline,
-        "disable_auto_indent_when_rendering": not auto_indent,
-        "auto_indent_string_for_top_level": auto_indent_string,
-    }
-    class TempPage(Page):
-        def __init__(self, nodes):
-            self.nodes = nodes
-    class TempLayout(Layout):
-        def build(self, page: TempPage, context: BuildContext):
-            return page.nodes
-    config["default_layout"] = TempLayout()
-    site = Site(config, [("/", TempPage(list(nodes)))], processors)
-    context = site.build_site()
-    result = context.get_page_build_result("default")
-    return result["rendered_pages"]["/"]
-
-def render_html(
-    *nodes,
-    root_attributes: Union[Mapping, None] = None,
-    processors: Union[
-        Iterable[Tuple[str, Callable[[BuildContext], None]]],
-        Iterable[
-            Tuple[str, Callable[[BuildContext], None], Union[str, None]]
-        ],
-        None
-    ] = None,
-    escape_ampersands: bool = False,
-    escape_tag_delimiters: bool = True,
-    auto_newline: bool = True,
-    auto_indent: bool = True,
-    auto_indent_string: str = "  ",
-):
-    root = HtmlElement(list(nodes), attributes=root_attributes)
-    return render_nodes(
-        [HTML5Doctype(), root],
-        processors=processors,
-        escape_ampersands=escape_ampersands,
-        escape_tag_delimiters=escape_tag_delimiters,
-        auto_newline=auto_newline,
-        auto_indent=auto_indent,
-        auto_indent_string=auto_indent_string,
-    )

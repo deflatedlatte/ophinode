@@ -176,7 +176,37 @@ __all__ = [
     "SVGViewElement",
 ]
 
-from ..core import OpenElement, ClosedElement, TextNode
+import re
+import sys
+from typing import TYPE_CHECKING, Any, Union
+if sys.version_info.major == 3 and sys.version_info.minor < 9:
+    from typing import Mapping
+else:
+    from collections.abc import Mapping
+
+from ...base import Content
+from ..core import OpenElement, ClosedElement, TextNode, collect_raw_text
+
+if TYPE_CHECKING:
+    from ophinode.builder.build_context import BuildContext
+
+# Tag names are not case sensitive in HTML, so "</STYLE" ends a style
+# element and "</Script" a script element, just like their lower case
+# forms. The letters are kept as they were written.
+_STYLE_END_TAG_START = re.compile(r"</(style)", re.IGNORECASE)
+_SCRIPT_SPECIAL_SEQUENCE = re.compile(r"<(!--|/?script)", re.IGNORECASE)
+
+def _raw_text_node(element, content):
+    """A TextNode for the content of a raw text element (script, style).
+
+    The content is not escaped, unless escaping was explicitly asked for
+    on the element.
+    """
+    return TextNode(
+        content,
+        escape_ampersands=bool(element._escape_ampersands),
+        escape_tag_delimiters=bool(element._escape_tag_delimiters),
+    )
 
 # --- The document element ---
 
@@ -210,7 +240,12 @@ class StyleElement(OpenElement):
     tag = "style"
     render_mode = "preformatted"
 
-    def __init__(self, *args, escape_tag_delimiters = None, **kwargs):
+    def __init__(
+        self,
+        *args: Union[Mapping[str, Any], Content],
+        escape_tag_delimiters: Union[bool, None] = None,
+        **kwargs: Any
+    ):
         if escape_tag_delimiters is None:
             # stylesheets might contain angle brackets, so it is better to
             # disable tag delimiter escaping by default
@@ -221,21 +256,15 @@ class StyleElement(OpenElement):
             **kwargs
         )
 
-    def expand(self, context: "ophinode.site.BuildContext"):
-        expansion = []
-        for c in self._children:
-            if isinstance(c, str):
-                # Stylesheets might contain "</style", so it must be escaped
-                content = c.replace("</style", "\\3C/style")
-                node = TextNode(content)
-                if self._escape_ampersands is not None:
-                    node.escape_ampersands(self._escape_ampersands)
-                if self._escape_tag_delimiters is not None:
-                    node.escape_tag_delimiters(self._escape_tag_delimiters)
-                expansion.append(node)
-            else:
-                expansion.append(c)
-        return expansion
+    def expand(self, context: "BuildContext") -> Content:
+        # all content is collected as raw text, however it is given (e.g.
+        # lists or callables), because browsers do not decode character
+        # references in style elements
+        content = collect_raw_text(self._children, context, "<style>")
+        # stylesheets might contain "</style" (in any letter case), so it
+        # must be escaped
+        content = _STYLE_END_TAG_START.sub(r"\\3C/\1", content)
+        return [_raw_text_node(self, content)]
 
 # --- Sections ---
 
@@ -312,6 +341,11 @@ class HorizontalRuleElement(ClosedElement):
 class PreformattedTextElement(OpenElement):
     tag = "pre"
     render_mode = "preformatted"
+
+    @property
+    def drops_leading_newline(self) -> bool:
+        # HTML parsers drop a newline right after the start tag
+        return True
 
 class BlockQuotationElement(OpenElement):
     tag = "blockquote"
@@ -619,6 +653,11 @@ class TextAreaElement(OpenElement):
     tag = "textarea"
     render_mode = "inline-preformatted"
 
+    @property
+    def drops_leading_newline(self) -> bool:
+        # HTML parsers drop a newline right after the start tag
+        return True
+
 class OutputElement(OpenElement):
     tag = "output"
     render_mode = "inline"
@@ -659,7 +698,12 @@ class ScriptElement(OpenElement):
     tag = "script"
     render_mode = "preformatted"
 
-    def __init__(self, *args, escape_tag_delimiters = None, **kwargs):
+    def __init__(
+        self,
+        *args: Union[Mapping[str, Any], Content],
+        escape_tag_delimiters: Union[bool, None] = None,
+        **kwargs: Any
+    ):
         if escape_tag_delimiters is None:
             # javascript code might contain angle brackets,
             # so it is better to disable tag delimiter escaping by default
@@ -670,43 +714,34 @@ class ScriptElement(OpenElement):
             **kwargs
         )
 
-    def expand(self, context: "ophinode.site.BuildContext"):
-        expansion = []
-        for c in self._children:
-            if isinstance(c, str):
-                # Due to restrictions for contents of script elements, some
-                # sequences of characters must be replaced before constructing
-                # a script element.
-                # 
-                # Unfortunately, correctly replacing such character sequences
-                # require a full lexical analysis on the script content, but
-                # ophinode is currently incapable of doing so.
-                #
-                # However, the sequences are expected to be rarely seen
-                # outside literals, so replacements are done nonetheless.
-                #
-                # This behavior might change in the later versions of ophinode
-                # when it starts to better support inline scripting.
-                #
-                # Read https://html.spec.whatwg.org/multipage/scripting.html#restrictions-for-contents-of-script-elements
-                # for more information.
-                #
-                content = c.replace(
-                    "<!--", "\\x3C!--"
-                ).replace(
-                    "<script", "\\x3Cscript"
-                ).replace(
-                    "</script", "\\x3C/script"
-                )
-                node = TextNode(content)
-                if self._escape_ampersands is not None:
-                    node.escape_ampersands(self._escape_ampersands)
-                if self._escape_tag_delimiters is not None:
-                    node.escape_tag_delimiters(self._escape_tag_delimiters)
-                expansion.append(node)
-            else:
-                expansion.append(c)
-        return expansion
+    def expand(self, context: "BuildContext") -> Content:
+        # all content is collected as raw text, however it is given (e.g.
+        # lists or callables), because browsers do not decode character
+        # references in script elements
+        content = collect_raw_text(self._children, context, "<script>")
+        # Due to restrictions for contents of script elements, some
+        # sequences of characters must be replaced before constructing
+        # a script element.
+        #
+        # Unfortunately, correctly replacing such character sequences
+        # require a full lexical analysis on the script content, but
+        # ophinode is currently incapable of doing so.
+        #
+        # However, the sequences are expected to be rarely seen
+        # outside literals, so replacements are done nonetheless.
+        #
+        # This behavior might change in the later versions of ophinode
+        # when it starts to better support inline scripting.
+        #
+        # Read https://html.spec.whatwg.org/multipage/scripting.html#restrictions-for-contents-of-script-elements
+        # for more information.
+        #
+        # "<!--", "<script" and "</script" (in any letter case); "<" is
+        # written as \u003C rather than \x3C, because it means the same in
+        # JavaScript strings, template literals and regular expressions,
+        # and is also valid in JSON (e.g. type="application/ld+json")
+        content = _SCRIPT_SPECIAL_SEQUENCE.sub(r"\\u003C\1", content)
+        return [_raw_text_node(self, content)]
 
 class NoScriptElement(OpenElement):
     tag = "noscript"
@@ -932,7 +967,10 @@ class SVGRectangleElement(OpenElement):
 
 class SVGScriptElement(OpenElement):
     tag = "script"
-    render_mode = "block"
+    # code: auto newlines and indentation would change it (e.g. strings
+    # in scripts), so it is written as given, like HTML script; unlike
+    # there, its content is escaped, because SVG is parsed as XML
+    render_mode = "preformatted"
 
 class SVGSetElement(OpenElement):
     tag = "set"
@@ -944,7 +982,10 @@ class SVGStopElement(OpenElement):
 
 class SVGStyleElement(OpenElement):
     tag = "style"
-    render_mode = "block"
+    # code: auto newlines and indentation would change it (e.g. strings
+    # in scripts), so it is written as given, like HTML style; unlike
+    # there, its content is escaped, because SVG is parsed as XML
+    render_mode = "preformatted"
 
 class SVGSwitchElement(OpenElement):
     tag = "switch"
@@ -956,15 +997,19 @@ class SVGSymbolElement(OpenElement):
 
 class SVGTextElement(OpenElement):
     tag = "text"
-    render_mode = "block"
+    # whitespace in SVG text is shown as a space, so no newlines or
+    # indentation are added to its content
+    render_mode = "preformatted"
 
 class SVGTextPathElement(OpenElement):
     tag = "textPath"
-    render_mode = "block"
+    # part of SVG text, where whitespace is shown as a space
+    render_mode = "inline"
 
 class SVGTextSpanElement(OpenElement):
     tag = "tspan"
-    render_mode = "block"
+    # part of SVG text, where whitespace is shown as a space
+    render_mode = "inline"
 
 class SVGTitleElement(OpenElement):
     tag = "title"

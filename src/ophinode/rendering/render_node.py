@@ -1,13 +1,23 @@
 import collections
-from typing import Union
+from typing import TYPE_CHECKING, Union
 
-from ophinode.nodes.base import *
+from .base import OpenRenderable, ClosedRenderable
+
+if TYPE_CHECKING:
+    from ophinode.builder.build_context import BuildContext
+    from ophinode.nodes.base import Expandable
 
 class RenderNode:
-    def __init__(self, value: Union[OpenRenderable, ClosedRenderable, None]):
+    # value is None for the root; an Expandable that is not a renderable
+    # renders nothing itself, so only its children (what it expanded to)
+    # are rendered
+    def __init__(
+        self,
+        value: Union[OpenRenderable, ClosedRenderable, "Expandable", None],
+    ):
         self._value = value
-        self._children = []
-        self._parent = None
+        self._children: list = []
+        self._parent: Union[RenderNode, None] = None
 
     @property
     def value(self):
@@ -21,18 +31,18 @@ class RenderNode:
     def parent(self):
         return self._parent
 
-    def render(self, context: "ophinode.site.BuildContext"):
+    def render(self, context: "BuildContext") -> str:
         depth = 0
 
-        render_stk = collections.deque()
-        current_render = []
+        render_stk: collections.deque = collections.deque()
+        current_render: list = []
 
-        renderables_stk = collections.deque()
+        renderables_stk: collections.deque = collections.deque()
         renderables_stk.append((self, False))
 
         no_auto_newline_count = 0
         no_auto_indent_count = 0
-        auto_indent_string_stk = collections.deque()
+        auto_indent_string_stk: collections.deque = collections.deque()
 
         if context.get_config_value("disable_auto_newline_when_rendering"):
             no_auto_newline_count += 1
@@ -50,6 +60,13 @@ class RenderNode:
                     # flush the render result of children
                     children_content = "".join(current_render)
                     if (
+                        v.drops_leading_newline
+                        and children_content.startswith("\n")
+                    ):
+                        # parsers drop one newline after the start tag,
+                        # so add one to keep the content's own
+                        children_content = "\n" + children_content
+                    elif (
                         children_content
                         and no_auto_newline_count == 0
                         and v.pad_newline_after_opening
@@ -118,7 +135,7 @@ class RenderNode:
                             child_indent_string = auto_indent_string_stk[-1]
                         else:
                             child_indent_string = context.get_config_value(
-                                "auto_indent_string_for_top_level"
+                                "default_auto_indent_string"
                             )
                     auto_indent_string_stk.append(child_indent_string)
                     auto_indent_string = "".join(auto_indent_string_stk)

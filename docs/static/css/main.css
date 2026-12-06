@@ -7,4 +7,22 @@ pre {
   background-color: lightgray;
   border-radius: 6px;
   padding: 12px;
+  overflow-x: auto;
+}
+
+:not(pre) > code {
+  background-color: #eee;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+th, td {
+  border: 1px solid gray;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
 }
